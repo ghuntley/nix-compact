@@ -99,10 +99,12 @@ Commit `devenv.lock` to pin the dependency. Alternatively add
 | `lib.mkNativeCheck { pkgs; package ? …; }` | Real CLI/runtime check factory |
 | `checks.<system>.*` | `core`, `native`, `native-development`; `configuration` on `x86_64-linux` |
 
-**Supported:** Nix 2.34.9 (including Nixpkgs `+N` downstream patch releases) on
-`x86_64-linux` and `aarch64-darwin`, as listed in `systems.nix`. Unsupported
-versions/platforms fail explicitly. The native suite is exercised against both
-stable and development package inputs on each platform. On `aarch64-darwin` the
+**Supported:** Nix 2.36.0 (Nixpkgs `nixVersions.nix_2_36`, including Nixpkgs
+`+N` downstream patch releases) on `x86_64-linux` and `aarch64-darwin`, as listed
+in `systems.nix`. Unsupported versions/platforms fail explicitly. The native suite
+is exercised against both package inputs (nixos-unstable and nixpkgs-unstable
+snapshots, as no stable channel ships 2.36.0 yet) on each platform; at the
+current pins both resolve to the same Nix 2.36.0 derivation. On `aarch64-darwin` the
 SSH remote-protocol fixture is skipped because it needs a Linux chroot store, so
 remote-protocol capture is verified on Linux only. Other platforms are not
 advertised as supported.

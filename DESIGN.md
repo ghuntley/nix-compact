@@ -31,7 +31,9 @@ need the original monorepo, its modules, Elixir applications, credentials or too
 The exported NixOS module is opt-in and uses `programs.nix-compact`; its package
 does not follow the host's potentially incompatible Nix version. `lib.mkPackage`
 is available when a consumer deliberately wants its own compatible package set.
-The version/platform assertions and exact source substitutions fail on drift.
+The package derives from Nixpkgs `nixVersions.nix_2_36`, not the package set's
+default `nix`. The version/platform assertions and exact source substitutions
+fail on drift.
 Both flake package inputs are direct immutable Nixpkgs snapshots. Flake evaluation
 works with import-from-derivation disabled, including on a cold store. Hegel's
 Cargo dependencies are hash-vendored during fetching rather than reading a

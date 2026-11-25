@@ -7,6 +7,10 @@
 #include "nix/main/shared.hh"
 #include "nix/util/environment-variables.hh"
 #include "nix/util/logging.hh"
+#include "nix/util/terminal.hh"
+
+#include <span>
+#include <variant>
 
 namespace nix::compact {
 
@@ -21,9 +25,20 @@ class CompactLogger final : public Logger
     uint64_t built = 0, running = 0, copied = 0;
     std::string phase;
 
-    static std::string field(const Fields & fields, size_t index)
+    using Value = std::variant<uint64_t, std::string>;
+
+    static std::string field(std::span<const Field> fields, size_t index)
     {
-        return index < fields.size() && fields[index].type == Field::tString ? fields[index].s : "";
+        if (index >= fields.size()) return "";
+        auto value = std::get_if<std::string>(&static_cast<const Value &>(fields[index]));
+        return value ? *value : "";
+    }
+
+    static std::optional<uint64_t> integer(std::span<const Field> fields, size_t index)
+    {
+        if (index >= fields.size()) return {};
+        auto value = std::get_if<uint64_t>(&static_cast<const Value &>(fields[index]));
+        return value ? std::optional{*value} : std::nullopt;
     }
 
 public:
@@ -37,7 +52,9 @@ public:
     // to its final ErrorInfo. Keep the tail: console streaming is suppressed.
     bool isVerbose() override { return false; }
 
-    void log(Verbosity level, std::string_view message) override
+    // Nix 2.36 logging hooks are noexcept. Session calls never throw; local
+    // formatting may, so each hook falls back to archiving the raw payload.
+    void log(Verbosity level, std::string_view message) noexcept override
     {
         // Nix also uses lvlError for mandatory non-error output such as the
         // "these derivations will be built" plan. ErrorInfo below is authoritative;
@@ -46,16 +63,33 @@ public:
         else session->message(0, message, level == lvlWarn ? Severity::warning : Severity::routine);
     }
 
-    void logEI(const ErrorInfo & error) override
+    void logEI(const ErrorInfo & error) noexcept override
     {
-        std::ostringstream output;
-        showErrorInfo(output, error, loggerSettings.showTrace.get());
-        session->message(0, output.str(), error.level == lvlError ? Severity::error
-            : error.level == lvlWarn ? Severity::warning : Severity::routine, error.msg.str());
+        auto severity = error.level == lvlError ? Severity::error
+            : error.level == lvlWarn ? Severity::warning : Severity::routine;
+        try {
+            std::ostringstream output;
+            showErrorInfo(output, error, loggerSettings.showTrace.get());
+            session->message(0, output.str(), severity, error.msg.str());
+        } catch (...) {
+            try { session->message(0, error.msg.str(), severity); }
+            catch (...) { session->message(0, "[nix] error message could not be formatted", severity); }
+        }
     }
 
     void startActivity(ActivityId id, Verbosity, ActivityType type, const std::string & message,
-                       const Fields & fields, ActivityId) override
+                       std::span<const Field> fields, ActivityId) noexcept override
+    {
+        try {
+            recordActivity(id, type, message, fields);
+        } catch (...) {
+            // Context is best effort; the activity message is still archived.
+            if (!message.empty()) session->message(id, message, Severity::routine);
+        }
+    }
+
+private:
+    void recordActivity(ActivityId id, ActivityType type, const std::string & message, std::span<const Field> fields)
     {
         {
             std::lock_guard lock(progressMutex);
@@ -71,34 +105,42 @@ public:
         if (!message.empty()) session->message(id, message, Severity::routine);
     }
 
-    void stopActivity(ActivityId id) override
+public:
+    void stopActivity(ActivityId id) noexcept override
     {
-        { std::lock_guard lock(progressMutex); types.erase(id); }
+        try { std::lock_guard lock(progressMutex); types.erase(id); } catch (...) {}
         session->endActivity(id);
     }
 
-    void result(ActivityId id, ResultType type, const Fields & fields) override
+    void result(ActivityId id, ResultType type, std::span<const Field> fields) noexcept override
     {
-        if (type == resBuildLogLine || type == resPostBuildLogLine) session->message(id, field(fields, 0));
-        else if (type == resSetPhase || type == resProgress) {
+        if (type == resBuildLogLine || type == resPostBuildLogLine) {
+            // Archive the received line directly from the field; no copy needed.
+            if (!fields.empty())
+                if (auto line = std::get_if<std::string>(&static_cast<const Value &>(fields[0])))
+                    return session->message(id, *line);
+            return session->message(id, "");
+        }
+        if (type != resSetPhase && type != resProgress) return;
+        try {
             std::lock_guard lock(progressMutex);
             if (type == resSetPhase) phase = bounded(plain(field(fields, 0)), 40);
-            else if (fields.size() >= 4 && fields[0].type == Field::tInt && fields[2].type == Field::tInt) {
+            else if (auto done = integer(fields, 0), active = integer(fields, 2); fields.size() >= 4 && done && active) {
                 auto activity = types.find(id);
                 if (activity == types.end()) return;
-                if (activity->second == actBuilds) { built = fields[0].i; running = fields[2].i; }
-                else if (activity->second == actCopyPaths) copied = fields[0].i;
+                if (activity->second == actBuilds) { built = *done; running = *active; }
+                else if (activity->second == actCopyPaths) copied = *done;
                 else return;
             }
             session->status(std::to_string(built) + " built, " + std::to_string(running)
                 + " running, " + std::to_string(copied) + " copied" + (phase.empty() ? "" : "; phase: " + phase));
-        }
+        } catch (...) { /* Progress is presentation only. */ }
     }
 
     void stop() override { session->stop(); }
     std::optional<char> ask(std::string_view message) override
     {
-        if (!nix::isTTY()) return {};
+        if (!isOutputARealTerminal(StandardOutputStream::Stderr)) return {};
         writeToStderr(std::string(message) + " ");
         auto answer = trim(readLine(getStandardInput(), true));
         return answer.size() == 1 ? std::optional<char>{answer[0]} : std::nullopt;
@@ -138,7 +180,8 @@ inline void start()
     // Request all builder lines using the existing daemon protocol. Filtering
     // happens only after capture; this does not change worker verbosity itself.
     settings.verboseBuild = true;
-    logger = std::make_unique<CompactLogger>(currentSession, std::move(logger));
+    // Nix 2.36 owns the global logger as a released raw pointer; follow upstream.
+    logger = std::make_unique<CompactLogger>(currentSession, std::unique_ptr<Logger>(logger)).release();
 }
 
 inline void finish(int result) noexcept

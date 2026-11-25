@@ -2,8 +2,8 @@
   description = "Native compact Nix build logs for humans and coding agents";
 
   inputs = {
-    nixpkgs.url = "github:NixOS/nixpkgs/da6dc0e7b26060f2f71ce3ef7088fb56ee44fa36";
-    nixpkgs-dev.url = "github:NixOS/nixpkgs/02c087f3fe673c9e317f206a627cb6b910336dbe";
+    nixpkgs.url = "github:NixOS/nixpkgs/2786a2a72088ecf32aea5b3ec52099e6a7cff78f";
+    nixpkgs-dev.url = "github:NixOS/nixpkgs/619c39f6eac5d1ed6b8f073a9414baf7034b2356";
   };
 
   outputs = { self, nixpkgs, nixpkgs-dev }:
@@ -15,7 +15,7 @@
         else throw "nix-compact supports ${builtins.concatStringsSep ", " systems}; requested ${target}";
     in {
       lib = {
-        supportedNixVersion = "2.34.9";
+        supportedNixVersion = "2.36.0";
         supportedSystems = systems;
         mkPackage = import ./package;
         mkCoreCheck = import ./package/core-check.nix;
